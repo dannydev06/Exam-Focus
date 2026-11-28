@@ -14,6 +14,13 @@ import { authenticate, authRoutes, ensureTenantSchema, requireSameOrigin } from 
 const app = express();
 app.use(express.json());
 app.use(express.static("public"));
+
+// Health check for the uptime pinger. No auth, no database.
+// Must stay above requireSameOrigin and authenticate.
+app.get("/health", (_req, res) => {
+  res.status(200).json({ status: "ok", uptime: Math.round(process.uptime()) });
+});
+
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 } });
 
 const uid = (req: any) => req.userId as string;
