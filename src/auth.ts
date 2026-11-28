@@ -6,6 +6,11 @@ const scrypt = promisify(scryptCallback);
 const SESSION_COOKIE = "exam_focus_session";
 const SESSION_DAYS = 30;
 
+// Session cache: skips a database round trip on every request.
+// A session can stay valid up to SESSION_CACHE_MS after it expires or is revoked elsewhere.
+const SESSION_CACHE_MS = 60_000;
+const sessionCache = new Map<string, { userId: string; until: number }>();
+
 function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
@@ -166,7 +171,10 @@ export function authRoutes(app: any, h: any) {
 
   app.post("/auth/logout", h(async (req: any, res: any) => {
     const token = sessionToken(req);
-    if (token) await db.query(`DELETE FROM app_sessions WHERE token_hash=$1`, [hashToken(token)]);
+    if (token) {
+      sessionCache.delete(hashToken(token));
+      await db.query(`DELETE FROM app_sessions WHERE token_hash=$1`, [hashToken(token)]);
+    }
     res.clearCookie(SESSION_COOKIE, cookieOptions());
     res.json({ ok: true });
   }));
@@ -176,12 +184,21 @@ export async function authenticate(req: any, res: any, next: any) {
   try {
     const token = sessionToken(req);
     if (!token) return res.status(401).json({ error: "Sign in to continue." });
+    const tokenHash = hashToken(token);
+    const hit = sessionCache.get(tokenHash);
+    if (hit && hit.until > Date.now()) {
+      req.userId = hit.userId;
+      return next();
+    }
     const { rows: [session] } = await db.query(
-      `SELECT user_id FROM app_sessions WHERE token_hash=$1 AND expires_at>now()`, [hashToken(token)]);
+      `SELECT user_id FROM app_sessions WHERE token_hash=$1 AND expires_at>now()`, [tokenHash]);
     if (!session) {
+      sessionCache.delete(tokenHash);
       res.clearCookie(SESSION_COOKIE, cookieOptions());
       return res.status(401).json({ error: "Your session expired. Please sign in again." });
     }
+    if (sessionCache.size > 5000) sessionCache.clear();
+    sessionCache.set(tokenHash, { userId: session.user_id, until: Date.now() + SESSION_CACHE_MS });
     req.userId = session.user_id;
     next();
   } catch (e) {
